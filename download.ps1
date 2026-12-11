@@ -25,8 +25,12 @@ $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 # (scripts/CI may set it); a bare 'binaries' relative default used to
 # depend on $PWD (wherever this script happened to be invoked from),
 # silently writing to the wrong place.
-$HermesHome = if ($env:HERMES_HOME) { $env:HERMES_HOME } else { $HOME }
-$BinaryDir = if ($env:BINARY_DIR) { $env:BINARY_DIR } else { Join-Path $HermesHome '.hermes/aphrodite/binaries' }
+# $HERMES_HOME already names the hermes home itself (~/.hermes, or
+# C:\Users\<user>\.hermes on Windows), so the '.hermes' segment belongs to the
+# $HOME fallback only. Appending it to $HERMES_HOME double-nested to
+# <hermes-home>/.hermes/aphrodite/binaries - a directory the plugin never reads.
+$HermesHome = if ($env:HERMES_HOME) { $env:HERMES_HOME } else { Join-Path $HOME '.hermes' }
+$BinaryDir = if ($env:BINARY_DIR) { $env:BINARY_DIR } else { Join-Path (Join-Path $HermesHome 'aphrodite') 'binaries' }
 $Repo = if ($env:REPO) { $env:REPO } else { 'PlayForm/Aphrodite' }
 
 # ── Auto-detect version ──────────────────────────────────────────────
@@ -142,14 +146,22 @@ if ($InTreeVersion -ne $V) {
 	throw "ERROR: $InTreeSums declares BINARY_VERSION $InTreeVersion but $BinVersion is being downloaded - refusing to install (a pinned tree never silently validates an older release)"
 }
 $SumsEntries = @{}
+$BlockFound = $false
 $inBlock = $false
 foreach ($line in (Get-Content $InTreeSums)) {
-	if ($line -match "^$([regex]::Escape($ResolvedTarget)):\s*$") { $inBlock = $true; continue }
-	if ($inBlock -and $line -match '^\S+:\s*$') { break }
-	if ($inBlock -and $line -match '^([0-9a-fA-F]{64})\s+(\S+)') { $SumsEntries[$Matches[2]] = $Matches[1].ToLower() }
+	if ($line -match "^$([regex]::Escape($ResolvedTarget)):\s*$") { $inBlock = $true; $BlockFound = $true; continue }
+	if ($inBlock -and $line -match '^\s*\S+:\s*$') { break }
+	# Build.yml writes the entries YAML-style: the hash is INDENTED under the
+	# target key ('  <sha256>  <asset>'), so the leading whitespace is required
+	# in the pattern - anchoring at column 0 parsed nothing and reported every
+	# target as unpublished.
+	if ($inBlock -and $line -match '^\s*([0-9a-fA-F]{64})\s+(\S+)') { $SumsEntries[$Matches[2]] = $Matches[1].ToLower() }
+}
+if (-not $BlockFound) {
+	throw "ERROR: no checksum block for target $ResolvedTarget in $InTreeSums - this target is not published for v$BinVersion; refusing to install"
 }
 if ($SumsEntries.Count -eq 0) {
-	throw "ERROR: no checksum block for target $ResolvedTarget in $InTreeSums - this target is not published for v$BinVersion; refusing to install"
+	throw "ERROR: the $ResolvedTarget block in $InTreeSums is present but has no parsable '<sha256>  <asset>' entries - refusing to install"
 }
 Write-Host "  OK using in-tree $InTreeSums (BINARY_VERSION $InTreeVersion)"
 
